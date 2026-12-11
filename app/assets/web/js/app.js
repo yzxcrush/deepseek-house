@@ -854,7 +854,7 @@
       { label: 'API Key', value: state.apiKey ? '已配置' : '未配置' },
       { label: 'Base URL', value: state.prefs.baseUrl || 'https://api.deepseek.com' },
       { label: '当前模型', value: labelForModelId(state.prefs.model) },
-      { label: '版本', value: '3.4.1' }
+      { label: '版本', value: '3.4.2' }
     ];
     var profile = loadProfile();
     ui('renderProfile', {

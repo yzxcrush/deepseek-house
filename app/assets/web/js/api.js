@@ -116,15 +116,64 @@
     return out;
   }
 
+  /**
+   * v3.4.2：修复上下文压缩后 tool 消息与 assistant(tool_calls) 失配导致的 400：
+   * - 丢弃没有前置 assistant tool_calls 的孤儿 role:'tool' 消息
+   * - assistant 的 tool_calls 若没有配套 tool 响应，剥离 tool_calls（保留文本）
+   */
+  function sanitizeToolPairing(list) {
+    var result = [];
+    for (var i = 0; i < list.length; i++) {
+      var m = list[i];
+      if (!m) continue;
+      if (m.role === 'tool') {
+        var matched = false;
+        for (var j = result.length - 1; j >= 0; j--) {
+          var prev = result[j];
+          if (prev.role === 'assistant' && Array.isArray(prev.tool_calls)) {
+            for (var c = 0; c < prev.tool_calls.length; c++) {
+              if (prev.tool_calls[c] && prev.tool_calls[c].id === m.tool_call_id) { matched = true; break; }
+            }
+            break;
+          }
+          if (prev.role === 'user') break;
+        }
+        if (matched) result.push(m);
+        continue;
+      }
+      if (m.role === 'assistant' && Array.isArray(m.tool_calls) && m.tool_calls.length) {
+        var ids = {};
+        for (var t = 0; t < m.tool_calls.length; t++) { if (m.tool_calls[t] && m.tool_calls[t].id) ids[m.tool_calls[t].id] = true; }
+        var got = {};
+        var k = i + 1;
+        while (k < list.length && list[k] && list[k].role === 'tool') {
+          if (list[k].tool_call_id) got[list[k].tool_call_id] = true;
+          k++;
+        }
+        var allMatched = true;
+        for (var id in ids) { if (!Object.prototype.hasOwnProperty.call(got, id)) { allMatched = false; break; } }
+        if (!allMatched) {
+          if (m.content) result.push({ role: 'assistant', content: m.content });
+          continue;
+        }
+      }
+      result.push(m);
+    }
+    return result;
+  }
+
   function buildMessages(messages, prefs) {
     var out = [];
     var systemPrompt = prefs && prefs.systemPrompt ? String(prefs.systemPrompt) : '';
     if (systemPrompt) out.push({ role: 'system', content: systemPrompt });
     var list = Array.isArray(messages) ? messages : [];
+    var converted = [];
     for (var i = 0; i < list.length; i++) {
-      var converted = toApiMessage(list[i]);
-      if (converted) out.push(converted);
+      var msg = toApiMessage(list[i]);
+      if (msg) converted.push(msg);
     }
+    var clean = sanitizeToolPairing(converted);
+    for (var c2 = 0; c2 < clean.length; c2++) out.push(clean[c2]);
     return out;
   }
 

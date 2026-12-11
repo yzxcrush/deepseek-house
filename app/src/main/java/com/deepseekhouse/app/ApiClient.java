@@ -1,5 +1,7 @@
 package com.deepseekhouse.app;
 
+import android.util.Log;
+
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -171,6 +173,11 @@ public final class ApiClient {
             emitError(requestId, "未配置 API Key，请先在设置中填写", 401);
             return;
         }
+        try {
+            String k = apiKey == null ? "" : apiKey;
+            String suffix = k.length() <= 6 ? "***" : ("***" + k.substring(k.length() - 4));
+            Log.i("DSHKey", "chat request base=" + baseUrl + " key=" + suffix);
+        } catch (Throwable ignored) { }
         String url = joinUrl(baseUrl, "/chat/completions");
         if (url.isEmpty()) {
             emitError(requestId, "未配置 Base URL", 400);
