@@ -1361,9 +1361,6 @@ public final class JsBridge {
         try {
             JSONObject input = new JSONObject(json);
             String apiKey = textOf(input, "apiKey").trim();
-            if (apiKey.isEmpty()) {
-                return false;
-            }
             String baseUrl = textOf(input, "baseUrl").trim();
             if (baseUrl.isEmpty()) {
                 baseUrl = Prefs.DEFAULT_BASE_URL;
@@ -1371,8 +1368,15 @@ public final class JsBridge {
             if (!isHttpUrl(baseUrl)) {
                 return false;
             }
+            // v3.5.0：本地/内网 Base URL（Ollama 等）允许空 API Key；其它服务商仍必填
+            if (apiKey.isEmpty() && !ApiClient.isLocalOrPrivateBaseUrl(baseUrl)) {
+                return false;
+            }
             String name = textOf(input, "name").trim();
             String model = textOf(input, "model").trim();
+            if (model.length() > Prefs.MAX_MODEL_CHARS) {
+                model = model.substring(0, Prefs.MAX_MODEL_CHARS);
+            }
             boolean enabled = !input.has("enabled") || input.isNull("enabled")
                     || input.optBoolean("enabled", true);
             JSONArray array = parseArray(prefs.getApiKeysJson());
@@ -1569,6 +1573,9 @@ public final class JsBridge {
                 greeting = greeting.substring(0, 2000);
             }
             String model = textOf(input, "model").trim();
+            if (model.length() > Prefs.MAX_MODEL_CHARS) {
+                model = model.substring(0, Prefs.MAX_MODEL_CHARS);
+            }
             String keyId = textOf(input, "keyId").trim();
             JSONObject entry = new JSONObject();
             entry.put("id", id);

@@ -298,6 +298,7 @@
     personas: null,
     keysOpening: false,
     personasOpening: false,
+    keyModelCache: {}, /* v3.5.0：按 Key 缓存 /models 列表（keyId -> [id]） */
     botPendingSends: [],    /* [{botId,chatId,text,at}] 等待 bot-sent 回执 */
     botAuto: {
       lastReplyAt: {},      /* botId||chatId -> ts */
@@ -854,7 +855,7 @@
       { label: 'API Key', value: state.apiKey ? '已配置' : '未配置' },
       { label: 'Base URL', value: state.prefs.baseUrl || 'https://api.deepseek.com' },
       { label: '当前模型', value: labelForModelId(state.prefs.model) },
-      { label: '版本', value: '3.4.2' }
+      { label: '版本', value: '3.5.0' }
     ];
     var profile = loadProfile();
     ui('renderProfile', {
@@ -897,6 +898,8 @@
     try { if (typeof Store.clearUnread === 'function') Store.clearUnread(chat.id); } catch (e0) { /* ignore */ }
     refreshChatList();
     ui('renderMessages', chat);
+    /* v3.5.0：切换到该会话/Key 的模型缓存 */
+    try { applyModelsForKey(chat); } catch (eModels) { /* ignore */ }
     /* v3.4.0：顶栏人设名称（内联优先，其次模板） */
     try {
       var enterPersona = resolveChatPersona(chat);
@@ -1378,7 +1381,7 @@
   /** v3.3.0：登录成功后把 Key 写入多 Key 列表并设为默认 */
   function saveLoginApiKey(apiKey, baseUrl) {
     var keyText = String(apiKey || '').trim();
-    if (!keyText) return null;
+    if (!keyText && !isLocalBaseUrl(baseUrl)) return null;
     loadApiKeys(true);
     var list = Store.getApiKeys();
     var found = null;
@@ -1407,12 +1410,13 @@
     if (state.loginBusy) return;
     var key = String(data.apiKey === null || data.apiKey === undefined ? '' : data.apiKey).replace(/^\s+|\s+$/g, '');
     var baseUrl = normalizeUrl(data.baseUrl || state.prefs.baseUrl || 'https://api.deepseek.com');
-    if (!key) {
-      ui('renderLogin', { hasKey: false, busy: false, error: '请输入 API Key' });
-      return;
-    }
     if (!baseUrl) {
       ui('renderLogin', { hasKey: false, busy: false, error: 'Base URL 格式不正确' });
+      return;
+    }
+    /* v3.5.0：本地/内网 Base URL（Ollama 等）允许免 Key（空 Key，不发 Authorization） */
+    if (!key && !isLocalBaseUrl(baseUrl)) {
+      ui('renderLogin', { hasKey: false, busy: false, error: '请输入 API Key' });
       return;
     }
     state.loginBusy = true;
@@ -2819,6 +2823,17 @@
     if (state.busy) stopGeneration();
     state.nav.from = 'chats';
     var chat = ensureFreshDefaultChat();
+    /* v3.5.0：默认 Key 若配置了默认模型，新会话沿用 */
+    try {
+      if (chat && (!chat.messages || chat.messages.length === 0)) {
+        var dk = Store.getDefaultApiKey();
+        var dkModel = dk && dk.model ? String(dk.model).slice(0, 160) : '';
+        if (dkModel && chat.model !== dkModel && !chat.persona) {
+          Store.updateChat(chat.id, { model: dkModel });
+          chat = Store.getChat(chat.id) || chat;
+        }
+      }
+    } catch (eDk) { /* ignore */ }
     closeDrawer();
     navTo('chat');
     enterChat(chat);
@@ -3521,7 +3536,7 @@
     opts = opts || {};
     var modelId = trimModelId(id);
     if (!modelId) return false;
-    if (modelId.length > 120) { toast('模型 ID 太长（最多 120 字符）'); return false; }
+    if (modelId.length > 160) { toast('模型 ID 太长（最多 160 字符）', true); return false; }
 
     var catalog = buildModelCatalog(state.remoteModels, state.customModels);
     var isKnown = false;
@@ -3606,6 +3621,42 @@
     return false;
   }
 
+  /** 当前会话 Key 的模型缓存 key */
+  function keyModelCacheId(chat) {
+    try {
+      var resolved = resolveChatApiKey(chat || Store.getActiveChat());
+      if (resolved && resolved.key && resolved.key.id) return String(resolved.key.id);
+    } catch (e) { /* ignore */ }
+    try {
+      var def = Store.getDefaultApiKey();
+      if (def && def.id) return String(def.id);
+    } catch (e2) { /* ignore */ }
+    return '__default__';
+  }
+
+  /** 切换到某个会话/Key 时应用其缓存的 /models 列表 */
+  function applyModelsForKey(chat) {
+    try {
+      var cacheId = keyModelCacheId(chat);
+      var cached = state.keyModelCache && Array.isArray(state.keyModelCache[cacheId]) ? state.keyModelCache[cacheId] : null;
+      if (cached) {
+        state.remoteModels = cached.slice();
+        state.remoteModelsLoaded = true;
+        state.modelCatalog = buildModelCatalog(state.remoteModels, state.customModels);
+        applyModelLabel();
+      }
+    } catch (e) { /* ignore */ }
+  }
+
+  /** App.getModelsForKey(keyId?)：读取该 Key 已拉取的模型列表（无则空数组） */
+  function getModelsForKey(keyId) {
+    var cacheId = keyId ? String(keyId) : keyModelCacheId(Store.getActiveChat());
+    var cached = state.keyModelCache ? state.keyModelCache[cacheId] : null;
+    if (Array.isArray(cached)) return cached.slice();
+    if (Array.isArray(state.remoteModels) && state.remoteModels.length) return state.remoteModels.slice();
+    return [];
+  }
+
   function refreshModelsFromApi(opts) {
     opts = opts || {};
     if (state.remoteModelsPromise && !opts.force) return state.remoteModelsPromise;
@@ -3640,8 +3691,16 @@
         state.remoteModelsLoaded = true;
         state.modelCatalog = buildModelCatalog(state.remoteModels, state.customModels);
         applyModelLabel();
+        /* v3.5.0：按当前 Key 写回模型缓存（chat.keyId → persona → default） */
+        try {
+          var cacheKey = keyModelCacheId(Store.getActiveChat());
+          if (opts.keyId) cacheKey = String(opts.keyId);
+          state.keyModelCache = state.keyModelCache || {};
+          state.keyModelCache[cacheKey] = list.slice();
+          if (!opts.keyId) state.keyModelCache['__default__'] = list.slice();
+        } catch (eCache) { /* ignore */ }
         if (opts.toast) toast('已获取 ' + list.length + ' 个模型', true);
-        return { ok: true, models: list.slice(), count: list.length };
+        return { ok: true, models: list.slice(), count: list.length, keyId: opts.keyId ? String(opts.keyId) : (keyModelCacheId(Store.getActiveChat()) || '') };
       }
       if (opts.toast) {
         var message = res.timeout ? '获取模型列表超时' : (res.message || '获取模型列表失败');
@@ -9020,8 +9079,8 @@
         stream: false,
         systemPrompt: ''
       };
-      if (botKey && botKey.apiKey && !isDefaultApiKey(botKey)) {
-        body.apiKey = String(botKey.apiKey);
+      if (botKey && !isDefaultApiKey(botKey) && (botKey.apiKey || isLocalBaseUrl(botKey.baseUrl))) {
+        body.apiKey = String(botKey.apiKey || '');
         body.baseUrl = String(botKey.baseUrl || '');
       }
       var content = '';
@@ -9255,6 +9314,76 @@
   var MAX_API_KEYS = 20;
   var KEY_DEFAULT_BASE = 'https://api.deepseek.com';
 
+  /* v3.5.0：OpenAI 兼容服务商预设（9 个）+ 模型接入指南结构数据 */
+  var MODEL_PROVIDERS = [
+    { id: 'deepseek', name: 'DeepSeek', baseUrl: 'https://api.deepseek.com', exampleModel: 'deepseek-chat', note: '官方 DeepSeek API（默认）；也支持 deepseek-reasoner 等推理模型。', keyRequired: true },
+    { id: 'openai', name: 'OpenAI', baseUrl: 'https://api.openai.com/v1', exampleModel: 'gpt-4o-mini', note: 'OpenAI 官方 API；模型名如 gpt-4o-mini、gpt-4.1、o3-mini。', keyRequired: true },
+    { id: 'openrouter', name: 'OpenRouter', baseUrl: 'https://openrouter.ai/api/v1', exampleModel: 'openai/gpt-4o-mini', note: '一个 Key 聚合数百个模型；模型名常带斜杠/冒号（如 anthropic/claude-3.5-sonnet:beta），最长 160 字符。', keyRequired: true },
+    { id: 'siliconflow', name: '硅基流动', baseUrl: 'https://api.siliconflow.cn/v1', exampleModel: 'deepseek-ai/DeepSeek-V3', note: '硅基流动（SiliconFlow）OpenAI 兼容入口，支持 DeepSeek/Qwen 等开源模型。', keyRequired: true },
+    { id: 'kimi', name: 'Kimi（月之暗面）', baseUrl: 'https://api.moonshot.cn/v1', exampleModel: 'moonshot-v1-8k', note: 'Moonshot Kimi 官方 OpenAI 兼容 API，模型如 moonshot-v1-8k/32k/128k。', keyRequired: true },
+    { id: 'zhipu', name: '智谱 GLM', baseUrl: 'https://open.bigmodel.cn/api/paas/v4', exampleModel: 'glm-4-flash', note: '智谱开放平台 OpenAI 兼容入口，模型如 glm-4-flash、glm-4-plus。', keyRequired: true },
+    { id: 'qwen', name: '通义千问', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', exampleModel: 'qwen-plus', note: '阿里云 DashScope 的 OpenAI 兼容模式，模型如 qwen-plus、qwen-max、qwen-turbo。', keyRequired: true },
+    { id: 'groq', name: 'Groq', baseUrl: 'https://api.groq.com/openai/v1', exampleModel: 'llama-3.3-70b-versatile', note: 'Groq 高速推理，模型如 llama-3.3-70b-versatile、llama-3.1-8b-instant。', keyRequired: true },
+    { id: 'ollama', name: '本地 Ollama', baseUrl: 'http://127.0.0.1:11434/v1', exampleModel: 'llama3.2', note: '本机/内网 Ollama，OpenAI 兼容端点；可免 Key（留空，自动用占位 token ollama）。', keyRequired: false }
+  ];
+
+  function getModelProviders() {
+    return MODEL_PROVIDERS.map(function (item) {
+      return {
+        id: item.id, name: item.name, baseUrl: item.baseUrl,
+        exampleModel: item.exampleModel, note: item.note,
+        keyRequired: item.keyRequired !== false
+      };
+    });
+  }
+
+  function getModelGuide() {
+    return {
+      title: '接入其他模型（OpenAI 兼容）',
+      principle: 'DeepSeek House 通过 OpenAI 兼容协议（POST {Base URL}/chat/completions，Bearer API Key，SSE 流式返回）调用模型。只要服务商或本地网关提供 OpenAI 兼容接口，填入 Base URL、API Key 与模型 ID 即可使用，不限于 DeepSeek。Anthropic（Claude）/ Gemini 原生协议不兼容，需经 OpenRouter、LiteLLM 等兼容代理转发。',
+      steps: [
+        { title: '1. 准备 Base URL', desc: '从下方服务商表选择，或填写任意 OpenAI 兼容地址；本地/内网地址（http://127.0.0.1、localhost、10.x、192.168.x、172.16-31.x）可用于 Ollama 等。' },
+        { title: '2. 添加密钥', desc: '设置 → API 密钥 → 添加密钥：选择服务商预设或手填 Base URL、API Key、模型（可留空，随后从 /models 拉取）。本地 Ollama 可免 Key。' },
+        { title: '3. 拉取或输入模型', desc: '在模型选择器点「从 API 获取」按当前密钥的 Base URL 拉取 /models；也可直接输入模型 ID（最长 160 字符，支持斜杠与冒号）。' },
+        { title: '4. 选择模型并对话', desc: '在模型选择器选中模型（例如 gpt-4o-mini、qwen-plus、ollama 的 llama3.2）；模型会保存到当前会话与全局设置，新会话默认沿用。' },
+        { title: '5. 每个会话可独立', desc: '在本会话设置里可以选择独立的 API 密钥与人设；不同会话可同时使用不同服务商与模型。' }
+      ],
+      capabilities: [
+        { name: '流式输出', desc: 'SSE 流式（stream:true）是标准 OpenAI 兼容能力；若服务商不支持流式，可在设置关闭流式。' },
+        { name: '推理/思考内容', desc: '响应中的 reasoning_content / reasoning 字段会折叠展示；不发送任何 DeepSeek 专有字段，非 DeepSeek 服务可忽略。' },
+        { name: '工具调用（Function Calling）', desc: '插件/原生/机器人工具通过标准 tools 字段发送；需服务商与所选模型支持 function calling，否则模型可能无法调用工具。' },
+        { name: '图片/视觉', desc: '图片以 OpenAI 多模态 content 数组（image_url）发送；仅支持视觉的模型可识别，纯文本模型会忽略或报错。' },
+        { name: '系统提示词 / 温度 / 最大 tokens', desc: '使用标准 system 消息与 temperature、max_tokens 字段；不同模型对参数范围有差异，超出时服务端可能报 400。' }
+      ],
+      limits: [
+        '仅支持 OpenAI 兼容协议（/chat/completions、/models）；Anthropic 原生、Gemini 原生协议需通过 OpenRouter 或兼容代理。',
+        '工具调用与视觉识别依赖具体模型/服务商能力，不是所有兼容模型都支持。',
+        '本地 Ollama 等免 Key 服务的可用性取决于设备网络与本地服务是否运行；应用内直接访问 127.0.0.1 需服务运行在同一设备。',
+        '模型名称最长 160 字符；Base URL 需为 http(s)://，本地/内网 http 仅用于自建或本地服务，公网请使用 https。',
+        '请求由设备直接发往所填 Base URL，请勿在不可信网络中明文传输 API Key。'
+      ],
+      errors: [
+        { code: '401', title: '鉴权失败（401）', cause: 'API Key 错误、过期、未启用，或与所选服务商/Base URL 不匹配；Ollama 等本地服务不需要 Key。', fix: '检查密钥是否属于该服务商；重新粘贴 API Key 或更换可用 Key；本地服务可留空 Key。' },
+        { code: '404', title: '地址或接口不存在（404）', cause: 'Base URL 缺少或多余路径段（如缺少 /v1、/v4、/compatible-mode/v1），或服务商不支持该模型端点。', fix: '对照服务商表示例修正 Base URL；OpenAI 兼容路径通常以 /v1 结尾；确认服务支持 /chat/completions。' },
+        { code: 'model_not_found', title: '模型不存在（model_not_found）', cause: '模型 ID 拼写错误、账号无该模型权限，或模型名称未按服务商格式（如 OpenRouter 的 vendor/model）。', fix: '使用「从 API 获取」拉取 /models 选择可用模型，或核对服务商文档中的精确模型 ID；注意斜杠、冒号与版本后缀。' }
+      ],
+      providers: getModelProviders()
+    };
+  }
+
+  /** 本地/内网 Base URL（Ollama 等）：允许 http 且可免 Key */
+  function isLocalBaseUrl(baseUrl) {
+    var raw = String(baseUrl === null || baseUrl === undefined ? '' : baseUrl).replace(/^\s+|\s+$/g, '').toLowerCase();
+    if (!raw) return false;
+    var m = /^https?:\/\/(\[[^\]]+\]|[^\/:?#]+)/.exec(raw);
+    if (!m) return false;
+    var host = m[1].replace(/^\[|\]$/g, '');
+    if (host === 'localhost' || host === '127.0.0.1' || host === '0.0.0.0' || host === '::1' || host === 'host.docker.internal') return true;
+    if (/^10\./.test(host) || /^192\.168\./.test(host) || /^172\.(1[6-9]|2\d|3[01])\./.test(host)) return true;
+    if (/\.local$/.test(host)) return true;
+    return false;
+  }
+
   function maskApiKeyText(apiKey) {
     var text = String(apiKey === null || apiKey === undefined ? '' : apiKey);
     if (!text) return '';
@@ -9266,6 +9395,8 @@
     var raw = String(baseUrl === null || baseUrl === undefined ? '' : baseUrl).replace(/^\s+|\s+$/g, '');
     if (!raw) return KEY_DEFAULT_BASE;
     if (!/^https?:\/\//i.test(raw)) return '';
+    /* v3.5.0：http 仅允许本地/内网（Ollama 等）；公网必须 https */
+    if (/^http:\/\//i.test(raw) && !isLocalBaseUrl(raw)) return '';
     return raw.replace(/\/+$/, '');
   }
 
@@ -9279,9 +9410,10 @@
       enabled: key.enabled !== false,
       createdAt: key.createdAt || 0,
       isDefault: String(key.id) === String(defaultId || ''),
-      hasKey: !!key.apiKey,
+      hasKey: !!(key.apiKey || isLocalBaseUrl(key.baseUrl)),
+      local: isLocalBaseUrl(key.baseUrl),
       apiKey: String(key.apiKey || ''),
-      apiKeyMasked: maskApiKeyText(key.apiKey)
+      apiKeyMasked: key.apiKey ? maskApiKeyText(key.apiKey) : (isLocalBaseUrl(key.baseUrl) ? '本地免 Key' : '')
     };
   }
 
@@ -9402,10 +9534,17 @@
     for (var i = 0; i < candidates.length; i++) {
       var key = null;
       for (var j = 0; j < keys.length; j++) if (String(keys[j].id) === String(candidates[i].keyId)) { key = keys[j]; break; }
-      if (key && key.enabled !== false && key.apiKey) return { key: key, source: candidates[i].source };
+      if (key && key.enabled !== false && (key.apiKey || isLocalBaseUrl(key.baseUrl))) {
+        return { key: key, source: candidates[i].source };
+      }
     }
     var legacy = String(state.apiKey || '');
     if (legacy) return { key: { id: '', name: '默认密钥', apiKey: legacy, baseUrl: (state.prefs && state.prefs.baseUrl) || KEY_DEFAULT_BASE }, source: 'legacy' };
+    /* 本地/内网默认 Base URL（Ollama）：免 Key */
+    var localBase = (state.prefs && state.prefs.baseUrl) || '';
+    if (isLocalBaseUrl(localBase)) {
+      return { key: { id: '', name: '本地模型', apiKey: '', baseUrl: localBase }, source: 'local' };
+    }
     return { key: null, source: 'none' };
   }
 
@@ -9427,7 +9566,7 @@
     var resolved = resolveChatApiKey(chat);
     /* 默认 Key 走原生全局 prefs，不注入 body（保持请求体不含密钥）；自定义 Key 才按请求覆盖 */
     if (resolved.key && !isDefaultApiKey(resolved.key) && global.Bridge && typeof global.Bridge.setRequestAuth === 'function') {
-      global.Bridge.setRequestAuth({ apiKey: resolved.key.apiKey, baseUrl: resolved.key.baseUrl });
+      global.Bridge.setRequestAuth({ apiKey: String(resolved.key.apiKey || ''), baseUrl: resolved.key.baseUrl });
       resolved.injected = true;
     }
     return resolved;
@@ -9438,17 +9577,18 @@
     var name = String(raw.name || '').replace(/^\s+|\s+$/g, '').slice(0, 60);
     if (!name) { toast('请填写密钥名称', true); return null; }
     var baseUrl = normalizeKeyBaseUrl(raw.baseUrl);
-    if (!baseUrl) { toast('Base URL 需以 http(s):// 开头', true); return null; }
+    if (!baseUrl) { toast('Base URL 格式不正确（公网需 https://，本地/内网可 http://）', true); return null; }
     var existing = raw.id ? findApiKeyById(raw.id) : null;
     var apiKey = String(raw.apiKey || '').replace(/^\s+|\s+$/g, '');
     if (!apiKey && existing) apiKey = existing.apiKey;
-    if (!apiKey) { toast('请填写 API Key', true); return null; }
+    /* v3.5.0：本地/内网 Base URL（Ollama 等）可免 Key（存空字符串，请求不带 Authorization） */
+    if (!apiKey && !isLocalBaseUrl(baseUrl)) { toast('请填写 API Key（本地/内网 Base URL 可留空）', true); return null; }
     if (!existing && loadApiKeys().length >= MAX_API_KEYS) { toast('最多保存 ' + MAX_API_KEYS + ' 个密钥', true); return null; }
     var saved = null;
     try {
       saved = Store.saveApiKey({
         id: raw.id || '', name: name, apiKey: apiKey, baseUrl: baseUrl,
-        model: raw.model ? String(raw.model).slice(0, 80) : '',
+        model: raw.model ? String(raw.model).slice(0, 160) : '',
         enabled: raw.enabled === undefined ? true : !!raw.enabled
       });
     } catch (e) { warn('保存密钥失败：' + errText(e)); saved = null; }
@@ -9500,7 +9640,7 @@
     var auth = null;
     if (cfg && typeof cfg === 'object') {
       auth = { apiKey: String(cfg.apiKey || '').replace(/^\s+|\s+$/g, ''), baseUrl: normalizeKeyBaseUrl(cfg.baseUrl) };
-      if (!auth.apiKey) return Promise.resolve({ ok: false, error: '请填写 API Key' });
+      if (!auth.apiKey && !isLocalBaseUrl(auth.baseUrl)) return Promise.resolve({ ok: false, error: '请填写 API Key（本地/内网 Base URL 可留空）' });
     } else {
       var key = findApiKeyById(id);
       if (!key) return Promise.resolve({ ok: false, error: '密钥不存在' });
@@ -9508,7 +9648,7 @@
     }
     var legacyMode = !auth.apiKey && state.apiKey;
     if (legacyMode) auth.apiKey = state.apiKey;
-    if (!auth.apiKey) return Promise.resolve({ ok: false, error: '缺少 API Key' });
+    if (!auth.apiKey && !isLocalBaseUrl(auth.baseUrl)) return Promise.resolve({ ok: false, error: '缺少 API Key' });
     if (id && nativeKeyStorage() && global.Bridge && typeof global.Bridge.testApiKey === 'function') {
       return Promise.resolve(global.Bridge.testApiKey(String(id))).then(function (res) {
         return { ok: !!(res && res.ok), models: (res && res.models) || [], error: (res && res.error) || '' };
@@ -9563,6 +9703,7 @@
     if (U && typeof U.setChatKeyName === 'function') {
       try { U.setChatKeyName(resolved.key ? resolved.key.name : ''); } catch (e2) { /* ignore */ }
     }
+    try { applyModelsForKey(Store.getChat(chat.id)); } catch (eModels2) { /* ignore */ }
     toast(id ? '已切换密钥：' + (resolved.key ? resolved.key.name : id) : '已跟随默认密钥');
     return true;
   }
@@ -9745,7 +9886,7 @@
     var emoji = String(raw.emoji === undefined || raw.emoji === null ? '' : raw.emoji).slice(0, 16);
     var prompt = String(raw.systemPrompt !== undefined ? raw.systemPrompt : (raw.prompt !== undefined ? raw.prompt : ''));
     var greeting = String(raw.greeting === undefined || raw.greeting === null ? '' : raw.greeting).slice(0, 2000);
-    var model = raw.model ? String(raw.model).trim().slice(0, 80) : '';
+    var model = raw.model ? String(raw.model).trim().slice(0, 160) : '';
     var hasTemp = raw.temperature !== undefined && raw.temperature !== null && raw.temperature !== '';
     var temperature = hasTemp ? Number(raw.temperature) : null;
     if (!name && !emoji && !prompt && !greeting && !model && !hasTemp) return null;
@@ -10114,6 +10255,11 @@
   App.reloadBots = safe(function () { loadBots(true); return buildBotViewList(); }, 'App.reloadBots');
 
   /* v3.3.0 多 API Key / 人设对外接口 */
+  /* v3.5.0：接入其他模型（OpenAI 兼容） */
+  App.getModelProviders = function () { return getModelProviders(); };
+  App.getModelGuide = function () { return getModelGuide(); };
+  App.getModelsForKey = function (keyId) { return getModelsForKey(keyId); };
+  App.isLocalBaseUrl = function (baseUrl) { return isLocalBaseUrl(baseUrl); };
   App.getApiKeys = function () { return getApiKeysView(); };
   App.saveApiKey = safe(function (cfg) { return saveApiKeyConfig(cfg); }, 'App.saveApiKey');
   App.deleteApiKey = safe(function (id) { return deleteApiKeyById(id); }, 'App.deleteApiKey');

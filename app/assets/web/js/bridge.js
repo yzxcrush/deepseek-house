@@ -1170,7 +1170,7 @@
     target.name = String(config.name || target.name || 'API Key').slice(0, 60);
     if (config.apiKey !== undefined && String(config.apiKey) !== '') target.apiKey = String(config.apiKey).slice(0, 600);
     if (config.baseUrl !== undefined && String(config.baseUrl) !== '') target.baseUrl = String(config.baseUrl).slice(0, 300);
-    if (config.model !== undefined) target.model = String(config.model || '').slice(0, 80);
+    if (config.model !== undefined) target.model = String(config.model || '').slice(0, 160);
     if (config.enabled !== undefined) target.enabled = !!config.enabled;
     if (!target.baseUrl) target.baseUrl = 'https://api.deepseek.com';
     if (!mockDefaultKeyId) mockDefaultKeyId = target.id;
@@ -1181,7 +1181,7 @@
     var key = mockKeyFind(id);
     if (!key) return { ok: false, error: '密钥不存在' };
     if (/^invalid/i.test(String(key.apiKey || ''))) return { ok: false, error: '鉴权失败：API Key 无效（401）' };
-    if (!key.apiKey) return { ok: false, error: '缺少 API Key' };
+    if (!key.apiKey && !isLocalBaseUrlBridge(key.baseUrl)) return { ok: false, error: '缺少 API Key' };
     return { ok: true, models: ['deepseek-chat', 'deepseek-reasoner'], message: '连接成功' };
   }
 
@@ -2115,6 +2115,19 @@
     return !!keyNativeName(op);
   }
 
+  /** 本地/内网 Base URL（Ollama 等）——本地空 Key 视为免鉴权可用 */
+  function isLocalBaseUrlBridge(baseUrl) {
+    var raw = String(baseUrl === null || baseUrl === undefined ? '' : baseUrl).replace(/^\s+|\s+$/g, '').toLowerCase();
+    if (!raw) return false;
+    var m = /^https?:\/\/(\[[^\]]+\]|[^\/:?#]+)/.exec(raw);
+    if (!m) return false;
+    var host = m[1].replace(/^\[|\]$/g, '');
+    if (host === 'localhost' || host === '127.0.0.1' || host === '0.0.0.0' || host === '::1' || host === 'host.docker.internal') return true;
+    if (/^10\./.test(host) || /^192\.168\./.test(host) || /^172\.(1[6-9]|2\d|3[01])\./.test(host)) return true;
+    if (/\.local$/.test(host)) return true;
+    return false;
+  }
+
   function botNativeName(op) {
     if (!hasNative) return '';
     var names = BOT_NATIVE_METHODS[op] || [];
@@ -2418,6 +2431,7 @@
         if (authDoc && authDoc.apiKey) mockPrefs.apiKey = authDoc.apiKey;
         var cfg = Bridge.__mockConfig || {};
         var ok = mockPrefs.apiKey ? !/^invalid/i.test(String(mockPrefs.apiKey)) : true;
+        if (authDoc && authDoc.baseUrl && isLocalBaseUrlBridge(authDoc.baseUrl) && !authDoc.apiKey) ok = true;
         pendingAuthOverride = null;
         setTimeout(function () {
           if (ok) {
@@ -2448,7 +2462,7 @@
             fn.call(DSNative, requestId, JSON.stringify(authDoc));
           } else {
             /* 旧原生无 per-request 覆盖：用 mock 语义按传入 Key 校验（不误用默认 Key） */
-            var okOverride = !!authDoc.apiKey && !/^invalid/i.test(String(authDoc.apiKey));
+            var okOverride = (authDoc.apiKey ? !/^invalid/i.test(String(authDoc.apiKey)) : isLocalBaseUrlBridge(authDoc.baseUrl));
             pendingAuthOverride = null;
             setTimeout(function () {
               if (okOverride) emit('validated', { type: 'validated', requestId: requestId, ok: true, models: ['deepseek-chat', 'deepseek-reasoner'] });
@@ -3553,7 +3567,7 @@
           apiKey: String(k.apiKey === undefined || k.apiKey === null ? '' : k.apiKey).slice(0, 600),
           apiKeyMasked: String(k.apiKeyMasked || ''),
           baseUrl: String(k.baseUrl === undefined || k.baseUrl === null ? '' : k.baseUrl).slice(0, 300),
-          model: k.model ? String(k.model).slice(0, 80) : '',
+          model: k.model ? String(k.model).slice(0, 160) : '',
           enabled: k.enabled !== false,
           createdAt: Math.max(0, Number(k.createdAt) || 0),
           isDefault: !!(k.isDefault || k.id === mockDefaultKeyId)
@@ -3651,7 +3665,7 @@
           description: String(p.description || '').slice(0, 160),
           systemPrompt: String(p.systemPrompt || '').slice(0, 16000),
           greeting: String(p.greeting || '').slice(0, 2000),
-          model: p.model ? String(p.model).slice(0, 80) : '',
+          model: p.model ? String(p.model).slice(0, 160) : '',
           temperature: p.temperature === undefined || p.temperature === null ? 1 : Math.max(0, Math.min(2, Number(p.temperature) || 1)),
           keyId: p.keyId ? String(p.keyId).slice(0, 120) : '',
           builtin: !!p.builtin,

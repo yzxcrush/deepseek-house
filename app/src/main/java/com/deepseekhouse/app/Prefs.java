@@ -45,6 +45,8 @@ public final class Prefs {
 
     public static final String DEFAULT_BASE_URL = "https://api.deepseek.com";
     public static final String DEFAULT_MODEL = "deepseek-chat";
+    /** v3.5.0：模型名最大长度（80 → 160，兼容 openrouter 等长模型名）。 */
+    public static final int MAX_MODEL_CHARS = 160;
     public static final String DEFAULT_TEMPERATURE_TEXT = "1.0";
     public static final int DEFAULT_MAX_TOKENS = 4096;
     public static final boolean DEFAULT_STREAM = true;
@@ -458,6 +460,9 @@ public final class Prefs {
         }
         if (hasValue(in, KEY_MODEL)) {
             String model = text(in, KEY_MODEL, "").trim();
+            if (model.length() > MAX_MODEL_CHARS) {
+                model = model.substring(0, MAX_MODEL_CHARS);
+            }
             ed.putString(KEY_MODEL, model.isEmpty() ? DEFAULT_MODEL : model);
             changed = true;
         }

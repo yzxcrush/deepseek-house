@@ -1,6 +1,5 @@
 package com.deepseekhouse.app;
 
-import android.util.Log;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -14,6 +13,7 @@ import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.SocketTimeoutException;
+import java.net.URI;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.Iterator;
@@ -169,15 +169,12 @@ public final class ApiClient {
         // v3.3.0：body 顶层可选 apiKey/baseUrl 覆盖（空 = 默认/旧字段）
         String apiKey = firstNonEmpty(input.optString("apiKey", ""), prefs.getApiKey());
         String baseUrl = firstNonEmpty(input.optString("baseUrl", ""), prefs.getBaseUrl());
-        if (apiKey.isEmpty()) {
+        // v3.5.0：本地/内网 Base URL 允许空 API Key（Ollama / LM Studio 等），且不发 Authorization
+        boolean localNoKey = apiKey.isEmpty() && isLocalOrPrivateBaseUrl(baseUrl);
+        if (apiKey.isEmpty() && !localNoKey) {
             emitError(requestId, "未配置 API Key，请先在设置中填写", 401);
             return;
         }
-        try {
-            String k = apiKey == null ? "" : apiKey;
-            String suffix = k.length() <= 6 ? "***" : ("***" + k.substring(k.length() - 4));
-            Log.i("DSHKey", "chat request base=" + baseUrl + " key=" + suffix);
-        } catch (Throwable ignored) { }
         String url = joinUrl(baseUrl, "/chat/completions");
         if (url.isEmpty()) {
             emitError(requestId, "未配置 Base URL", 400);
@@ -271,7 +268,13 @@ public final class ApiClient {
 
         JSONObject out = new JSONObject();
         String model = optText(in, "model", "").trim();
-        out.put("model", model.isEmpty() ? prefs.getModel() : model);
+        if (model.isEmpty()) {
+            model = prefs.getModel();
+        }
+        if (model != null && model.length() > Prefs.MAX_MODEL_CHARS) {
+            model = model.substring(0, Prefs.MAX_MODEL_CHARS);
+        }
+        out.put("model", model == null ? "" : model);
         out.put("messages", outMessages);
 
         copyField(in, out, "temperature");
@@ -455,13 +458,14 @@ public final class ApiClient {
             return;
         }
         String apiKey = firstNonEmpty(apiKeyOverride, prefs.getApiKey());
-        if (apiKey.isEmpty()) {
+        String baseUrl = firstNonEmpty(baseUrlOverride, prefs.getBaseUrl());
+        boolean localNoKey = apiKey.isEmpty() && isLocalOrPrivateBaseUrl(baseUrl);
+        if (apiKey.isEmpty() && !localNoKey) {
             String msg = "未配置 API Key";
             emitValidated(requestId, false, null, msg, 401);
             emitError(requestId, msg, 401);
             return;
         }
-        String baseUrl = firstNonEmpty(baseUrlOverride, prefs.getBaseUrl());
         String url = joinUrl(baseUrl, "/models");
         if (url.isEmpty() || !isHttpUrl(url)) {
             String msg = url.isEmpty() ? "未配置 Base URL" : "Base URL 仅支持 http/https";
@@ -649,14 +653,15 @@ public final class ApiClient {
         int httpStatus = 0;
         HttpURLConnection conn = null;
         try {
-            if (apiKey.isEmpty()) {
+            String baseUrl = rawBaseUrl == null || rawBaseUrl.trim().isEmpty()
+                    ? prefs.getBaseUrl() : rawBaseUrl.trim();
+            boolean localNoKey = apiKey.isEmpty() && isLocalOrPrivateBaseUrl(baseUrl);
+            if (apiKey.isEmpty() && !localNoKey) {
                 result.put("ok", false);
-                result.put("error", "API Key 为空");
+                result.put("error", "API Key 为空（本地/内网 Base URL 可留空）");
                 result.put("httpStatus", 0);
                 return result.toString();
             }
-            String baseUrl = rawBaseUrl == null || rawBaseUrl.trim().isEmpty()
-                    ? prefs.getBaseUrl() : rawBaseUrl.trim();
             String url = joinUrl(baseUrl, "/models");
             if (url.isEmpty()) {
                 result.put("ok", false);
@@ -679,7 +684,10 @@ public final class ApiClient {
             conn.setRequestProperty("Accept", "application/json");
             conn.setRequestProperty("Accept-Encoding", "gzip");
             conn.setRequestProperty("User-Agent", USER_AGENT);
-            conn.setRequestProperty("Authorization", "Bearer " + apiKey);
+            if (!apiKey.isEmpty()) {
+                // 本地/内网模型空 Key 时不发 Authorization（Ollama 等接受无头请求）
+                conn.setRequestProperty("Authorization", "Bearer " + apiKey);
+            }
             httpStatus = conn.getResponseCode();
             String body = readLimited(wrapStream(conn, httpStatus), MAX_ERROR_BODY * 32);
             if (httpStatus >= 200 && httpStatus < 300) {
@@ -738,6 +746,65 @@ public final class ApiClient {
         }
         String lower = url.trim().toLowerCase(Locale.US);
         return lower.startsWith("http://") || lower.startsWith("https://");
+    }
+
+    /**
+     * v3.5.0：Base URL 是否指向本机/内网（允许空 API Key，不发 Authorization）。
+     * 命中：localhost、127.0.0.1 / 127.*、::1、10.0.2.2、10.*.*.*、192.168.*.*。
+     * 严格按 IPv4 段解析，避免 "192.168.1.1.evil.com" 之类的域名误判。
+     */
+    public static boolean isLocalOrPrivateBaseUrl(String baseUrl) {
+        String b = baseUrl == null ? "" : baseUrl.trim();
+        if (b.isEmpty()) {
+            return false;
+        }
+        if (!b.startsWith("http://") && !b.startsWith("https://")) {
+            b = "http://" + b;
+        }
+        try {
+            URI uri = new URI(b);
+            String host = uri.getHost();
+            if (host == null || host.isEmpty()) {
+                return false;
+            }
+            host = host.toLowerCase(Locale.US);
+            if (host.startsWith("[") && host.endsWith("]")) {
+                host = host.substring(1, host.length() - 1);
+            }
+            if ("localhost".equals(host) || "127.0.0.1".equals(host) || "::1".equals(host)
+                    || "0:0:0:0:0:0:0:1".equals(host) || "10.0.2.2".equals(host)) {
+                return true;
+            }
+            String[] parts = host.split("\\.");
+            if (parts.length != 4) {
+                return false;
+            }
+            int[] nums = new int[4];
+            for (int i = 0; i < 4; i++) {
+                if (parts[i].isEmpty() || parts[i].length() > 3) {
+                    return false;
+                }
+                for (int j = 0; j < parts[i].length(); j++) {
+                    char c = parts[i].charAt(j);
+                    if (c < '0' || c > '9') {
+                        return false;
+                    }
+                }
+                nums[i] = Integer.parseInt(parts[i]);
+                if (nums[i] < 0 || nums[i] > 255) {
+                    return false;
+                }
+            }
+            if (nums[0] == 127) {
+                return true; // 127.0.0.0/8 回环
+            }
+            if (nums[0] == 10) {
+                return true;
+            }
+            return nums[0] == 192 && nums[1] == 168;
+        } catch (Throwable t) {
+            return false;
+        }
     }
 
     private static String firstNonEmpty(String... values) {
@@ -826,7 +893,12 @@ public final class ApiClient {
         return new String(bos.toByteArray(), StandardCharsets.UTF_8);
     }
 
-    private static String joinUrl(String base, String path) {
+    /**
+     * 拼接 Base URL 与接口路径：去掉 base 末尾所有 "/" 后再追加 path（不会出现 "//"）。
+     * 注意：Base URL 应填服务根地址（OpenAI 兼容通常以 /v1 结尾），不要带
+     * /chat/completions 或 /models；带了会拼成重复路径（404 时会被映射为友好提示）。
+     */
+    static String joinUrl(String base, String path) {
         String b = base == null ? "" : base.trim();
         while (b.endsWith("/")) {
             b = b.substring(0, b.length() - 1);
@@ -835,7 +907,8 @@ public final class ApiClient {
             return "";
         }
         if (!b.startsWith("http://") && !b.startsWith("https://")) {
-            b = "https://" + b;
+            // v3.5.0：未写协议时，本地/内网默认 http（Ollama 等），公网默认 https
+            b = (isLocalOrPrivateBaseUrl(b) ? "http://" : "https://") + b;
         }
         return b + path;
     }
@@ -1012,7 +1085,12 @@ public final class ApiClient {
         return msg.isEmpty() ? "服务端返回错误" : msg;
     }
 
-    private static String friendlyHttp(int status, String body) {
+    /**
+     * 把 HTTP 错误转成中文友好提示（v3.5.0）：
+     * 401 → API Key 问题；404 → Base URL 通常以 /v1 结尾；模型不存在 → 检查模型名。
+     * 这三类只返回中文指引，不拼接服务商英文细节（避免泄露/干扰）；其它状态保留中文前缀+摘要。
+     */
+    static String friendlyHttp(int status, String body) {
         String detail = "";
         if (body != null && !body.trim().isEmpty()) {
             try {
@@ -1024,22 +1102,27 @@ public final class ApiClient {
         if (detail.length() > 240) {
             detail = detail.substring(0, 240) + "…";
         }
+        String lowerBody = body == null ? "" : body.toLowerCase(Locale.US);
+        String lowerDetail = detail.toLowerCase(Locale.US);
+        if (isModelNotFound(lowerBody, lowerDetail)) {
+            return "模型不存在：请检查模型名是否正确（可在设置中重新获取模型列表）";
+        }
+        if (status == 401) {
+            return "API Key 无效或已过期（请检查该服务商的 Key）";
+        }
+        if (status == 404) {
+            return "接口地址可能不对：Base URL 通常以 /v1 结尾（不要带 /chat/completions）";
+        }
         String prefix;
         switch (status) {
             case 400:
                 prefix = "请求参数错误";
-                break;
-            case 401:
-                prefix = "API Key 无效或已过期";
                 break;
             case 402:
                 prefix = "账户余额不足";
                 break;
             case 403:
                 prefix = "没有访问权限";
-                break;
-            case 404:
-                prefix = "接口地址不存在（请检查 Base URL）";
                 break;
             case 429:
                 prefix = "请求过于频繁（限流）";
@@ -1056,6 +1139,28 @@ public final class ApiClient {
         }
         String msg = prefix + "（HTTP " + status + "）";
         return detail.isEmpty() ? msg : msg + "：" + detail;
+    }
+
+    /** 判断错误是否属于「模型不存在」（OpenAI/Ollama/OpenRouter 等常见措辞）。 */
+    private static boolean isModelNotFound(String lowerBody, String lowerDetail) {
+        String combined = (lowerBody == null ? "" : lowerBody)
+                + "\n" + (lowerDetail == null ? "" : lowerDetail);
+        boolean mentionsModel = combined.contains("model") || combined.contains("模型");
+        if (!mentionsModel) {
+            return false;
+        }
+        return combined.contains("model_not_found")
+                || combined.contains("does not exist")
+                || combined.contains("doesn't exist")
+                || combined.contains("not exist")
+                || combined.contains("not found")
+                || combined.contains("unknown model")
+                || combined.contains("no such model")
+                || combined.contains("invalid model")
+                || combined.contains("unsupported model")
+                || combined.contains("not supported")
+                || combined.contains("模型不存在")
+                || combined.contains("无可用渠道");
     }
 
     private static String netMessage(Throwable t) {

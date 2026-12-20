@@ -37,7 +37,8 @@
 - **Markdown**：代码块（语言标签 + 一键复制）、表格、引用、列表、链接
 - **插件系统**：内置计算器 / 时间 / 网页抓取 / 提示词模板；支持安装任意 `.js` 插件，
   插件可注册**斜杠命令**与**模型工具**（function calling），模型可自动调用插件
-- **登录与设置**：API Key、自定义 Base URL（兼容自建/中转 endpoint）、模型、温度、最大 token、系统提示词
+- **登录与设置**：多 API Key、自定义 Base URL（兼容自建/中转 endpoint）、**任意 OpenAI 兼容模型**（DeepSeek/OpenAI/OpenRouter/硅基流动/Kimi/智谱/通义/Groq/Ollama 等）、温度、最大 token、系统提示词
+- **接入其他模型**：9 个服务商预设、按密钥拉取 `/models`、每会话独立密钥与人设；详见 [docs/MODELS.md](docs/MODELS.md)
 - **Agent 工具调用**：函数调用循环（最多 5 轮）、工具结果卡片、危险操作确认弹窗、审计日志
 - **MCP 远程工具**：MCP 服务器管理页、连接状态/工具发现、构建进度卡与日志流
 - **插件市场**：https 索引、SHA-256/HMAC 校验、安装/更新/卸载、插件侧边栏面板
@@ -49,7 +50,7 @@
 
 ## 📦 安装
 
-1. 从 [Releases](../../releases) 下载 `DeepSeekHouse-3.4.2.apk`
+1. 从 [Releases](../../releases) 下载 `DeepSeekHouse-3.5.0.apk`
 2. 手机允许「安装未知来源应用」后安装
 3. 打开 App → 填入 DeepSeek API Key（[platform.deepseek.com](https://platform.deepseek.com/api_keys)）→ 开始使用
 
@@ -69,7 +70,7 @@ ANDROID_JAR=/path/to/android.jar bash scripts/build.sh
 ANDROID_HOME=$ANDROID_HOME bash scripts/build.sh
 ```
 
-产物：`dist/DeepSeekHouse-3.4.2.apk`
+产物：`dist/DeepSeekHouse-3.5.0.apk`
 
 ### 云端构建（GitHub Actions）
 
@@ -146,6 +147,55 @@ CI 会自动：静态契约检查 → JS 语法/冒烟测试 → 构建 APK → 
 - **应用锁 + 本地加密**：指纹/密码锁开关；启用后 localStorage 以 AES-GCM 加密（密钥来自 Android Keystore 包裹的随机密钥）
 
 路线图：P2 = MCP Client（JSON-RPC 2.0 / streamable-http）+ Termux 构建服务（pack_apk 等）；P3 = 插件系统（HousePlugin / 市场 / HMAC）+ 记忆与上下文压缩；P4 = 三栏 UI 与构建进度。
+
+## 🧩 接入其他模型（不限于 DeepSeek）
+
+DeepSeek House 使用 **OpenAI 兼容协议**（`POST {Base URL}/chat/completions`，`Authorization: Bearer <API Key>`，SSE 流式返回）调用模型。只要服务商提供 OpenAI 兼容接口，填入 **Base URL + API Key + 模型 ID** 即可使用，不限于 DeepSeek。应用**不会发送任何 DeepSeek 专有请求字段**，推理内容（`reasoning_content`/`reasoning`）、工具调用、图片视觉都按标准 OpenAI 格式处理。
+
+### 9 个服务商预设
+
+| 服务商 | Base URL | 模型示例 | Key |
+| --- | --- | --- | --- |
+| DeepSeek | `https://api.deepseek.com` | `deepseek-chat` / `deepseek-reasoner` | 必填 |
+| OpenAI | `https://api.openai.com/v1` | `gpt-4o-mini` | 必填 |
+| OpenRouter | `https://openrouter.ai/api/v1` | `openai/gpt-4o-mini`（也可 `anthropic/claude-3.5-sonnet:beta`） | 必填 |
+| 硅基流动 | `https://api.siliconflow.cn/v1` | `deepseek-ai/DeepSeek-V3` | 必填 |
+| Kimi（月之暗面） | `https://api.moonshot.cn/v1` | `moonshot-v1-8k` | 必填 |
+| 智谱 GLM | `https://open.bigmodel.cn/api/paas/v4` | `glm-4-flash` | 必填 |
+| 通义千问 | `https://dashscope.aliyuncs.com/compatible-mode/v1` | `qwen-plus` | 必填 |
+| Groq | `https://api.groq.com/openai/v1` | `llama-3.3-70b-versatile` | 必填 |
+| 本地 Ollama | `http://127.0.0.1:11434/v1` | `llama3.2` | 可留空 |
+
+> 也支持任意自建/中转 OpenAI 兼容网关；应用内「设置 → API 密钥 → 添加密钥」的「服务商」下拉可直接填好 Base URL 与模型示例，并可在应用内打开「接入其他模型」指南。
+
+### 使用步骤
+
+1. **设置 → API 密钥 → 添加密钥**：选择服务商预设（或手填 Base URL），填入 API Key 与模型（可留空）；保存后可点「测试连接」。
+2. **拉取模型列表**：在模型选择器中点「从 API 获取」，应用会按**当前会话所用密钥**的 Base URL 请求 `/models` 并把结果写回该密钥的模型目录；也可以直接输入模型 ID。
+3. **选择模型**：选中后写入当前会话 `chat.model` 与全局默认 `prefs.model`；新会话默认沿用，可在模型选择器随时切换。
+4. **每会话独立**：每个会话可在「本会话设置」中选择独立的 API 密钥与人设，不同会话可同时使用不同服务商/模型。
+5. **本地/内网免 Key**：Base URL 为 `127.0.0.1`、`localhost`、`10.x`、`192.168.x`、`172.16-31.x`、`[::1]` 时允许不填 Key（不填 Key 时不发送 Authorization；也可填任意占位如 `ollama`，不会写入备份）。
+
+### 支持能力与限制
+
+- ✅ 流式输出、系统提示词、温度、最大 tokens、`/models` 拉取、多会话/多密钥路由。
+- ✅ 工具调用（OpenAI `tools` 字段）与图片（`image_url` 多模态 content）：**取决于所选模型/服务商是否支持**。
+- ✅ 非 DeepSeek 的推理字段（`reasoning_content` / `reasoning`）可折叠展示；不依赖 DeepSeek 专有参数。
+- ⚠️ 仅支持 OpenAI 兼容协议：**Anthropic（Claude）原生、Gemini 原生协议不兼容**，请经 OpenRouter 或 LiteLLM 等兼容代理转发。
+- ⚠️ Ollama 等本地服务需运行在同一设备/可访问内网；公网服务请使用 https，不要把 Key 发往不可信地址。
+- 模型名最长 160 字符，支持斜杠/冒号/版本后缀（如 `anthropic/claude-3.5-sonnet:beta`）；备份与 localStorage 不含 Key/Base URL 明文。
+
+### 常见错误排查
+
+| 现象 | 可能原因 | 处理 |
+| --- | --- | --- |
+| **401** 鉴权失败 | Key 错误/过期，或 Key 与 Base URL 服务商不匹配 | 重新粘贴对应服务商的 Key；本地服务可留空；用「测试连接」核对 |
+| **404** 地址不存在 | Base URL 路径不对（缺 `/v1`、`/v4`、`/compatible-mode/v1` 等） | 对照上表修正 Base URL（OpenAI 兼容一般以 `/v1` 结尾） |
+| **model_not_found** / 模型不存在 | 模型 ID 拼写错误、账号无权限、未用 `vendor/model` 格式 | 点「从 API 获取」从 `/models` 选可用模型，或核对服务商文档的精确 ID |
+| 400 参数错误 | 温度/最大 tokens 超出该模型范围，或模型不支持工具/图片 | 调整温度/tokens；关闭图片或换支持视觉/function calling 的模型 |
+| 无法连接本地 Ollama | 服务未运行、地址/端口不对、设备网络隔离 | 确认 `ollama serve` 与 `http://127.0.0.1:11434/v1`；内网设备填局域网 IP 并放行端口 |
+
+更详细的原理、各服务商说明与示例见 [docs/MODELS.md](docs/MODELS.md)。应用内也可从「设置 → 密钥页/模型选择器」打开 **接入其他模型指南**。
 
 ## 🧩 插件
 

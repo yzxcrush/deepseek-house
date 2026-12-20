@@ -9807,3 +9807,301 @@ html.glass-frost .chat-persona-sheet {
   -webkit-backdrop-filter: blur(var(--glass-blur, 18px)) saturate(1.5);
   backdrop-filter: blur(var(--glass-blur, 18px)) saturate(1.5);
 }
+
+/* ==========================================================================
+   v3.5.0：服务商预设 / 接入其他模型指南
+   ========================================================================== */
+
+.login-key-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 9px;
+}
+
+.login-key-actions .login-existing-key {
+  flex: 1 1 0;
+  margin-top: 0;
+}
+
+.login-other-models {
+  color: #9db6ff;
+  border-color: rgba(81, 122, 246, 0.28);
+  background-color: rgba(81, 122, 246, 0.08);
+}
+
+.login-model-hint {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin-top: 5px;
+  color: #8b8b8b;
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.login-model-hint .link {
+  align-self: flex-start;
+  padding: 0;
+  font-size: 11.5px;
+}
+
+.keys-actions .keys-guide-btn {
+  flex: 0 0 auto;
+  height: 42px;
+  padding: 0 12px;
+  border-radius: 12px;
+  font-size: 12.5px;
+}
+
+.key-guide-link {
+  display: inline;
+  padding: 0 0 0 4px;
+  font-size: inherit;
+}
+
+.picker-guide-hint {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background-color: rgba(255, 255, 255, 0.04);
+  color: #8b8b8b;
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.picker-guide-hint .link {
+  padding: 0 0 0 4px;
+  font-size: inherit;
+}
+
+/* 指南弹层 */
+.model-guide-panel {
+  max-height: 92vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.model-guide-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding-bottom: 6px;
+}
+
+.model-guide-principle {
+  margin: 0 0 12px;
+  padding: 9px 11px;
+  border-radius: 11px;
+  background-color: rgba(81, 122, 246, 0.1);
+  color: #cfe0ff;
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+
+.model-guide-section {
+  margin-bottom: 12px;
+}
+
+.model-guide-section-title {
+  margin-bottom: 6px;
+  color: #b9b9b9;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+}
+
+.model-guide-steps {
+  margin: 0;
+  padding-left: 18px;
+  color: #c7c7c7;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.model-guide-steps li {
+  margin-bottom: 5px;
+}
+
+.model-guide-step-title {
+  margin-right: 5px;
+  color: #fff;
+  font-weight: 600;
+}
+
+.model-guide-caps {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.model-guide-cap {
+  display: flex;
+  gap: 8px;
+  padding: 6px 9px;
+  border-radius: 9px;
+  background-color: rgba(255, 255, 255, 0.04);
+}
+
+.model-guide-cap-name {
+  flex: none;
+  width: 62px;
+  color: #9db6ff;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.45;
+}
+
+.model-guide-cap-desc {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: #b9b9b9;
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+.model-guide-limits {
+  margin: 0;
+  padding-left: 17px;
+  color: #b9b9b9;
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.model-guide-limits li {
+  margin-bottom: 4px;
+}
+
+.model-guide-errors {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.model-guide-error {
+  display: flex;
+  gap: 8px;
+  padding: 7px 9px;
+  border-radius: 10px;
+  background-color: rgba(224, 93, 93, 0.07);
+}
+
+.model-guide-error-code {
+  flex: none;
+  min-width: 36px;
+  padding: 1px 6px;
+  height: fit-content;
+  border-radius: 6px;
+  background-color: rgba(224, 93, 93, 0.16);
+  color: #f08c8c;
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.7;
+  text-align: center;
+}
+
+.model-guide-error-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+.model-guide-error-title {
+  color: #f0b0b0;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.model-guide-error-cause {
+  color: #b9b9b9;
+}
+
+.model-guide-error-fix {
+  color: #8fe897;
+}
+
+.model-guide-table {
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  border-radius: 11px;
+  background-color: rgba(255, 255, 255, 0.02);
+}
+
+.model-guide-row {
+  display: grid;
+  grid-template-columns: 78px minmax(0, 1.35fr) minmax(0, 1.15fr);
+  gap: 6px;
+  padding: 7px 8px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+  font-size: 10px;
+  line-height: 1.4;
+  align-items: start;
+}
+
+.model-guide-row:last-child {
+  border-bottom: 0;
+}
+
+.model-guide-row--head {
+  background-color: rgba(255, 255, 255, 0.05);
+  color: #8b8b8b;
+  font-weight: 600;
+}
+
+.model-guide-provider-name {
+  color: #e6e6e6;
+  font-weight: 600;
+}
+
+.model-guide-provider-base,
+.model-guide-provider-model {
+  color: #9db6ff;
+  font-family: var(--mono);
+  font-size: 9.5px;
+  overflow-wrap: anywhere;
+}
+
+.model-guide-row--custom .model-guide-provider-name {
+  color: #f0b256;
+}
+
+.model-guide-tip {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background-color: rgba(79, 208, 91, 0.06);
+  color: #8fe897;
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.model-guide-tip b {
+  font-size: 11px;
+}
+
+.model-guide-actions {
+  flex: none;
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--divider);
+}
+
+.model-guide-actions .btn {
+  height: 38px;
+  padding: 0 14px;
+  border-radius: 10px;
+  font-size: 12.5px;
+}
+
+/* 液态玻璃 */
+html.glass-liquid .model-guide-panel,
+html.glass-liquid .login-existing-key,
+html.glass-frost .model-guide-panel {
+  -webkit-backdrop-filter: blur(var(--glass-blur, 18px)) saturate(1.5);
+  backdrop-filter: blur(var(--glass-blur, 18px)) saturate(1.5);
+}

@@ -233,7 +233,7 @@
       var v = raw[i];
       if (v === null || v === undefined) continue;
       var id = String(v).replace(/^\s+|\s+$/g, '');
-      if (!id || id.length > 120 || seen[id]) continue;
+      if (!id || id.length > 160 || seen[id]) continue;
       seen[id] = true;
       out.push(id);
     }
@@ -263,7 +263,7 @@
     };
     if (raw.model !== null && raw.model !== undefined) {
       var model = String(raw.model).replace(/^\s+|\s+$/g, '');
-      if (model) preset.model = model.slice(0, 80);
+      if (model) preset.model = model.slice(0, 160);
     }
     return preset;
   }
@@ -295,7 +295,7 @@
       name: name.slice(0, 60) || 'API Key',
       apiKey: apiKey,
       baseUrl: baseUrl,
-      model: raw.model ? String(raw.model).slice(0, 80) : '',
+      model: raw.model ? String(raw.model).slice(0, 160) : '',
       enabled: raw.enabled === undefined || raw.enabled === null ? true : !!raw.enabled,
       createdAt: Math.max(0, Number(raw.createdAt) || 0)
     };
@@ -328,7 +328,7 @@
       description: String(raw.description === undefined || raw.description === null ? '' : raw.description).slice(0, 160),
       systemPrompt: String(raw.systemPrompt === undefined || raw.systemPrompt === null ? '' : raw.systemPrompt).slice(0, 1000000),
       greeting: String(raw.greeting === undefined || raw.greeting === null ? '' : raw.greeting).slice(0, 2000),
-      model: raw.model ? String(raw.model).slice(0, 80) : '',
+      model: raw.model ? String(raw.model).slice(0, 160) : '',
       temperature: Math.max(0, Math.min(2, temperature)),
       keyId: raw.keyId ? String(raw.keyId).slice(0, 120) : '',
       builtin: !!raw.builtin,
@@ -422,7 +422,7 @@
       var b = normalizeUrl(raw.baseUrl);
       if (b) p.baseUrl = b;
     }
-    if (raw.model && typeof raw.model === 'string' && raw.model.trim()) p.model = raw.model.trim().slice(0, 80);
+    if (raw.model && typeof raw.model === 'string' && raw.model.trim()) p.model = raw.model.trim().slice(0, 160);
     if (raw.temperature !== undefined) p.temperature = clampNum(raw.temperature, 0, 2);
     if (raw.maxTokens !== undefined) p.maxTokens = Math.round(clampNum(raw.maxTokens, 16, 8192));
     if (raw.stream !== undefined) p.stream = !!raw.stream;
@@ -1143,7 +1143,7 @@
       if (b) state.prefs.baseUrl = b;
     }
     if (patch.model !== undefined && typeof patch.model === 'string' && patch.model.trim()) {
-      state.prefs.model = patch.model.trim().slice(0, 80);
+      state.prefs.model = patch.model.trim().slice(0, 160);
     }
     if (patch.temperature !== undefined) state.prefs.temperature = clampNum(patch.temperature, 0, 2);
     if (patch.maxTokens !== undefined) state.prefs.maxTokens = Math.round(clampNum(patch.maxTokens, 16, 8192));

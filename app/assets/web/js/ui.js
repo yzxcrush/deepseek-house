@@ -267,7 +267,7 @@
       currentKeyId: null,
       chatKeyName: '',
       pickerCurrent: '',
-      form: { id: null }
+      form: { id: null, provider: 'deepseek', autoName: '', keyRequired: true }
     },
     personas: {
       list: [],
@@ -1315,7 +1315,7 @@
       isModalOpen(r('market-url-install-modal')) || isModalOpen(r('market-code-modal')) ||
       isModalOpen(r('bot-form-modal')) || isModalOpen(r('bot-detail-modal')) ||
       isModalOpen(r('key-form-modal')) || isModalOpen(r('persona-form-modal')) ||
-      isModalOpen(r('chat-persona-picker'));
+      isModalOpen(r('chat-persona-picker')) || isModalOpen(r('model-guide-modal'));
     var B = window.Bridge;
     if (B && typeof B.setBackDepth === 'function') {
       try { B.setBackDepth(base + (overlay ? 1 : 0)); } catch (err) { /* 静默 */ }
@@ -1355,7 +1355,7 @@
       'mcp-form-modal', 'memory-item-modal', 'pin-modal', 'pin-setup-modal', 'password-modal',
       'edit-message-modal', 'market-detail-modal', 'market-url-install-modal', 'market-code-modal',
       'bot-form-modal', 'bot-detail-modal', 'key-form-modal', 'persona-form-modal',
-      'key-picker', 'persona-picker', 'chat-persona-picker'].forEach(function (id) {
+      'key-picker', 'persona-picker', 'chat-persona-picker', 'model-guide-modal'].forEach(function (id) {
       closeModal(document.getElementById(id));
     });
   }
@@ -7585,6 +7585,16 @@
     if (secretToggle) secretToggle.classList.remove('is-on');
     setVal('key-field-base-url', key ? key.baseUrl : '');
     setVal('key-field-model', key ? key.model : '');
+    var matchedProvider = key ? providerByBaseUrl(key.baseUrl) : null;
+    var providerId = key ? (matchedProvider ? matchedProvider.id : 'custom') : 'deepseek';
+    state.keys.form.autoName = '';
+    renderKeyProviders(providerId);
+    applyKeyProvider(providerId, { keepAutoName: true });
+    if (key) {
+      state.keys.form.autoName = matchedProvider ? matchedProvider.name : '';
+      // 编辑时保留已有 Base URL 原值（预设仅用于模型占位与提示）
+      setVal('key-field-base-url', key.baseUrl);
+    }
     var enabled = r('key-field-enabled');
     if (enabled) enabled.checked = key ? !!key.enabled : true;
     keyFormError('');
@@ -7610,13 +7620,15 @@
       apiKey: String((r('key-field-api-key') || {}).value || '').trim(),
       baseUrl: String((r('key-field-base-url') || {}).value || '').trim(),
       model: String((r('key-field-model') || {}).value || '').trim(),
-      enabled: !!(r('key-field-enabled') && r('key-field-enabled').checked)
+      enabled: !!(r('key-field-enabled') && r('key-field-enabled').checked),
+      provider: state.keys.form.provider || 'custom'
     };
   }
 
   function validateKeyForm(cfg) {
     if (!cfg.name) return '请填写密钥名称';
-    if (!state.keys.form.id && !cfg.apiKey) return '请填写 API Key';
+    var localAllowed = state.keys.form.keyRequired === false || isLocalKeyBaseUrl(cfg.baseUrl);
+    if (!state.keys.form.id && !cfg.apiKey && !localAllowed) return '请填写 API Key（本地 Ollama / 内网服务可留空）';
     if (cfg.baseUrl && !/^https?:\/\//i.test(cfg.baseUrl)) return 'Base URL 需以 http:// 或 https:// 开头';
     return '';
   }
@@ -7629,7 +7641,7 @@
     var result = callHandler('onKeySave', cfg);
     if (result === undefined) { keyFormError('密钥服务尚未就绪'); return; }
     Promise.resolve(result).then(function (done) {
-      if (done === false) { keyFormError('保存失败，请检查 Key / Base URL'); return; }
+      if (done === false || done === null) { keyFormError('保存失败，请检查 Key / Base URL'); return; }
       closeKeyForm();
       UI.toast('密钥已保存');
     }, function () { keyFormError('保存失败，请检查 Key / Base URL'); });
@@ -8016,7 +8028,7 @@
     var result = callHandler('onPersonaSave', cfg);
     if (result === undefined) { personaFormError('人设服务尚未就绪'); return; }
     Promise.resolve(result).then(function (done) {
-      if (done === false) { personaFormError('保存失败'); return; }
+      if (done === false || done === null) { personaFormError('保存失败'); return; }
       closePersonaForm();
       UI.toast('人设已保存');
     }, function () { personaFormError('保存失败'); });
@@ -8288,7 +8300,7 @@
     var result = callHandler('onSaveChatPersona', cfg);
     if (result === undefined) { chatPersonaError('人设服务尚未就绪'); return; }
     Promise.resolve(result).then(function (done) {
-      if (done === false) { chatPersonaError('保存失败，请重试'); return; }
+      if (done === false || done === null) { chatPersonaError('保存失败，请重试'); return; }
       state.chatPersona.cfg = cfg;
       setChatPersonaLabel(cfg.name, cfg.emoji);
       closeChatSettings();
@@ -8353,6 +8365,311 @@
     var key = id ? findApiKey(id) : null;
     setChatKeyName(key ? key.name : '');
     if (state.chatPersona.cfg) state.chatPersona.cfg.keyId = id || '';
+  }
+
+  /* ================================================================== *
+   * v3.5.0：服务商预设 / 「如何使用其他模型」指南
+   * ================================================================== */
+  var MODEL_PROVIDER_FALLBACK = [
+    { id: 'deepseek', name: 'DeepSeek', baseUrl: 'https://api.deepseek.com', exampleModel: 'deepseek-chat', note: 'DeepSeek 官方 API', keyRequired: true },
+    { id: 'openai', name: 'OpenAI', baseUrl: 'https://api.openai.com/v1', exampleModel: 'gpt-4o-mini', note: 'OpenAI 官方 API', keyRequired: true },
+    { id: 'openrouter', name: 'OpenRouter', baseUrl: 'https://openrouter.ai/api/v1', exampleModel: 'openai/gpt-4o-mini', note: '一个 Key 访问多家模型（含 Anthropic/Gemini 等）', keyRequired: true },
+    { id: 'siliconflow', name: '硅基流动', baseUrl: 'https://api.siliconflow.cn/v1', exampleModel: 'deepseek-ai/DeepSeek-V3', note: '硅基流动（SiliconFlow）', keyRequired: true },
+    { id: 'kimi', name: 'Kimi（月之暗面）', baseUrl: 'https://api.moonshot.cn/v1', exampleModel: 'moonshot-v1-8k', note: '月之暗面 Kimi', keyRequired: true },
+    { id: 'zhipu', name: '智谱 GLM', baseUrl: 'https://open.bigmodel.cn/api/paas/v4', exampleModel: 'glm-4-flash', note: '智谱开放平台（路径为 /api/paas/v4）', keyRequired: true },
+    { id: 'qwen', name: '通义千问', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', exampleModel: 'qwen-plus', note: '阿里云百炼 DashScope 兼容模式', keyRequired: true },
+    { id: 'groq', name: 'Groq', baseUrl: 'https://api.groq.com/openai/v1', exampleModel: 'llama-3.3-70b-versatile', note: 'Groq 高速推理', keyRequired: true },
+    { id: 'ollama', name: '本地 Ollama', baseUrl: 'http://127.0.0.1:11434/v1', exampleModel: 'llama3.2', note: '本地 Ollama（Key 可留空或填 ollama）', keyRequired: false },
+    { id: 'custom', name: '自定义', baseUrl: '', exampleModel: '', note: '任意 OpenAI 兼容接口：填写 Base URL 与模型名', keyRequired: true }
+  ];
+
+  function normalizeModelProvider(item) {
+    if (!item || typeof item !== 'object') return null;
+    var id = item.id != null ? String(item.id) : '';
+    var name = item.name ? String(item.name) : id;
+    if (!id && !name) return null;
+    if (!id) id = name.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+    var exampleModel = item.exampleModel != null ? String(item.exampleModel)
+      : (item.model != null ? String(item.model) : (item.example != null ? String(item.example) : ''));
+    return {
+      id: id,
+      name: name,
+      baseUrl: item.baseUrl ? String(item.baseUrl) : '',
+      exampleModel: exampleModel,
+      note: item.note ? String(item.note) : '',
+      keyRequired: item.keyRequired !== false && item.id !== 'ollama'
+    };
+  }
+
+  function getModelProviders() {
+    var fromApp = null;
+    try {
+      if (window.App && typeof window.App.getModelProviders === 'function') fromApp = window.App.getModelProviders();
+    } catch (err) { fromApp = null; }
+    var list = (Array.isArray(fromApp) ? fromApp : []).map(normalizeModelProvider).filter(Boolean);
+    if (list.length) {
+      var hasCustom = list.some(function (item) { return item.id === 'custom'; });
+      if (!hasCustom) list.push(normalizeModelProvider(MODEL_PROVIDER_FALLBACK[MODEL_PROVIDER_FALLBACK.length - 1]));
+      return list;
+    }
+    return MODEL_PROVIDER_FALLBACK.map(function (item) { return normalizeModelProvider(item); });
+  }
+
+  function findModelProvider(id, providers) {
+    var key = String(id == null ? '' : id);
+    var list = providers || getModelProviders();
+    var found = null;
+    list.forEach(function (item) { if (item.id === key) found = item; });
+    return found;
+  }
+
+  function providerByBaseUrl(baseUrl) {
+    var target = String(baseUrl == null ? '' : baseUrl).trim().replace(/\/+$/, '').toLowerCase();
+    if (!target) return null;
+    var found = null;
+    getModelProviders().forEach(function (item) {
+      if (!found && item.baseUrl && item.baseUrl.replace(/\/+$/, '').toLowerCase() === target) found = item;
+    });
+    return found;
+  }
+
+  function renderKeyProviders(current, providers) {
+    var select = r('key-field-provider');
+    if (!select) return null;
+    var list = providers || getModelProviders();
+    select.textContent = '';
+    list.forEach(function (item) {
+      var option = document.createElement('option');
+      option.value = item.id;
+      option.textContent = item.name;
+      select.appendChild(option);
+    });
+    var value = current != null && current !== '' ? String(current) : 'deepseek';
+    var exists = list.some(function (item) { return item.id === value; });
+    select.value = exists ? value : 'custom';
+    return select.value;
+  }
+
+  function isLocalKeyBaseUrl(url) {
+    var text = String(url == null ? '' : url).trim();
+    return /^https?:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|\[::1\]|host\.docker\.internal)(:\d+)?(\/|$)/i.test(text);
+  }
+
+  function updateKeyProviderHint(provider) {
+    var note = r('key-provider-note');
+    if (note) {
+      note.textContent = provider
+        ? (provider.note ? provider.note + (provider.exampleModel ? ' · 示例模型 ' + provider.exampleModel : '') : '')
+        : '';
+    }
+    var hint = r('key-api-key-hint');
+    if (hint) {
+      var optional = provider && (provider.keyRequired === false || isLocalKeyBaseUrl((r('key-field-base-url') || {}).value));
+      hint.textContent = optional
+        ? '本地/内网服务（如 Ollama）可留空，或填 ollama 作为占位；仍仅保存在本机设备私有存储。'
+        : '编辑时留空表示保持原 Key；仅保存在本机设备私有存储。';
+    }
+  }
+
+  function applyKeyProvider(providerId, options) {
+    var opts = options && typeof options === 'object' ? options : {};
+    var provider = findModelProvider(providerId);
+    var select = r('key-field-provider');
+    if (provider && select) select.value = provider.id;
+    if (!provider) return;
+    state.keys.form.provider = provider.id;
+    var baseInput = r('key-field-base-url');
+    var nameInput = r('key-field-name');
+    var modelInput = r('key-field-model');
+    var oldAutoName = state.keys.form.autoName || '';
+    var currentName = nameInput ? String(nameInput.value || '').trim() : '';
+    if (provider.id !== 'custom') {
+      if (baseInput) baseInput.value = provider.baseUrl || '';
+      if (nameInput && (!currentName || currentName === oldAutoName) && provider.name) {
+        nameInput.value = provider.name;
+      }
+      if (modelInput) {
+        modelInput.placeholder = provider.exampleModel ? ('例如 ' + provider.exampleModel) : '例如 deepseek-chat';
+      }
+      state.keys.form.autoName = provider.name;
+    } else {
+      if (!opts.keepAutoName) {
+        if (baseInput) baseInput.value = '';
+        if (nameInput && (!currentName || currentName === oldAutoName)) nameInput.value = '';
+        state.keys.form.autoName = '';
+      }
+      if (modelInput) modelInput.placeholder = '例如 gpt-4o-mini / anthropic/claude-3.5-sonnet';
+    }
+    updateKeyProviderHint(provider);
+    state.keys.form.keyRequired = provider.keyRequired !== false;
+  }
+
+  /* ---------- 指南数据与渲染 ---------- */
+  var MODEL_GUIDE_FALLBACK = {
+    title: '如何使用其他模型？',
+    principle: 'DeepSeek House 不限于 DeepSeek 模型：任何兼容 OpenAI Chat Completions 协议的接口都可以接入（OpenAI、OpenRouter、硅基流动、Kimi、智谱 GLM、通义千问、Groq、本地 Ollama 等）。',
+    steps: [
+      { title: '获取 API Key', desc: '在所选服务商的控制台创建 API Key（本地 Ollama 可留空或填 ollama）。' },
+      { title: '添加密钥', desc: '进入 设置 → API 密钥 → 添加密钥，选择服务商预设或自定义，核对 Base URL 与默认模型后保存。' },
+      { title: '会话选择该 Key', desc: '在聊天顶栏的密钥按钮或「本会话设置」中选择该密钥；也可给全局人设或机器人绑定。' },
+      { title: '选择模型', desc: '打开聊天顶栏模型选择器，点「从 API 获取模型列表」按 /models 自动拉取，或手动输入模型 ID。' }
+    ],
+    capabilities: [
+      { name: '流式输出', desc: 'SSE 流式返回，逐字显示回复。' },
+      { name: '工具调用', desc: '支持 OpenAI function calling 的模型可使用文件、终端、Bot 等工具。' },
+      { name: '视觉', desc: '模型与接口支持 image_url 时可发送图片。' },
+      { name: 'reasoning', desc: '支持 reasoning_content 的模型会展示思考过程（如 DeepSeek-R1）。' }
+    ],
+    limits: [
+      'Base URL 通常以 /v1 结尾；部分服务商是 /api/paas/v4 或 /compatible-mode/v1，请以服务商文档为准。',
+      'Anthropic / Gemini 原生协议不兼容 OpenAI 格式，请通过 OpenRouter 或 OpenAI 兼容网关接入。',
+      '模型名必须精确（大小写、斜杠、:tag 以服务商为准）；不确定时用「从 API 获取模型列表」自动拉取。',
+      '上下文窗口、价格与限速由所选模型与服务商决定；本地「用量与成本」仅统计本机数据。'
+    ],
+    errors: [
+      { code: '401', title: '认证失败', cause: 'API Key 错误、过期，或 Key 与 Base URL 不匹配', fix: '重新核对该服务商的 Key，必要时更新或新建密钥。' },
+      { code: '404', title: '接口不存在', cause: 'Base URL 填错（缺少 /v1 或路径与预设不符）', fix: '对照下方服务商示例表修正 Base URL。' },
+      { code: 'model_not_found', title: '模型不存在', cause: '模型名拼写错误，或当前 Key 没有该模型权限', fix: '用 /models 拉取模型列表，或手动输入服务商文档中的精确模型名。' }
+    ],
+    providers: []
+  };
+
+  function getModelGuide() {
+    var fallback = JSON.parse(JSON.stringify(MODEL_GUIDE_FALLBACK));
+    fallback.providers = getModelProviders().filter(function (item) { return item.id !== 'custom'; });
+    var fromApp = null;
+    try {
+      if (window.App && typeof window.App.getModelGuide === 'function') fromApp = window.App.getModelGuide();
+    } catch (err) { fromApp = null; }
+    if (!fromApp || typeof fromApp !== 'object') return fallback;
+    if (fromApp.title) fallback.title = String(fromApp.title);
+    if (fromApp.principle) fallback.principle = String(fromApp.principle);
+    if (Array.isArray(fromApp.steps) && fromApp.steps.length) {
+      fallback.steps = fromApp.steps.map(function (item) {
+        if (item && typeof item === 'object') return { title: item.title != null ? String(item.title) : '', desc: item.desc != null ? String(item.desc) : (item.description != null ? String(item.description) : '') };
+        return { title: '', desc: String(item) };
+      });
+    }
+    if (Array.isArray(fromApp.capabilities) && fromApp.capabilities.length) {
+      fallback.capabilities = fromApp.capabilities.map(function (item) {
+        if (item && typeof item === 'object') return { name: item.name != null ? String(item.name) : (item.title != null ? String(item.title) : ''), desc: item.desc != null ? String(item.desc) : (item.description != null ? String(item.description) : '') };
+        return { name: '', desc: String(item) };
+      });
+    }
+    if (Array.isArray(fromApp.limits) && fromApp.limits.length) {
+      fallback.limits = fromApp.limits.map(function (item) {
+        if (item && typeof item === 'object') return item.desc != null ? String(item.desc) : (item.text != null ? String(item.text) : '');
+        return String(item);
+      });
+    }
+    if (Array.isArray(fromApp.errors) && fromApp.errors.length) {
+      fallback.errors = fromApp.errors.map(function (item) {
+        if (item && typeof item === 'object') {
+          return {
+            code: item.code != null ? String(item.code) : (item.status != null ? String(item.status) : ''),
+            title: item.title != null ? String(item.title) : (item.name != null ? String(item.name) : ''),
+            cause: item.cause != null ? String(item.cause) : (item.reason != null ? String(item.reason) : ''),
+            fix: item.fix != null ? String(item.fix) : (item.solution != null ? String(item.solution) : '')
+          };
+        }
+        return { code: '', title: '', cause: String(item), fix: '' };
+      });
+    }
+    if (Array.isArray(fromApp.providers) && fromApp.providers.length) {
+      fallback.providers = fromApp.providers.map(normalizeModelProvider).filter(function (item) { return item && item.id !== 'custom'; });
+    }
+    return fallback;
+  }
+
+  function guideSection(title, className, nodes) {
+    var section = el('div', 'model-guide-section' + (className ? ' ' + className : ''));
+    section.appendChild(makeText('div', 'model-guide-section-title', title));
+    nodes.forEach(function (node) { section.appendChild(node); });
+    return section;
+  }
+
+  function renderModelGuide() {
+    var guide = getModelGuide();
+    var titleEl = r('model-guide-title');
+    if (titleEl && guide.title) titleEl.textContent = guide.title;
+    var body = r('model-guide-body');
+    if (body) {
+      body.textContent = '';
+      body.appendChild(makeText('p', 'model-guide-principle', guide.principle || ''));
+
+      var stepList = el('ol', 'model-guide-steps');
+      (guide.steps || []).forEach(function (step) {
+        var li = document.createElement('li');
+        if (step.title) li.appendChild(makeText('b', 'model-guide-step-title', step.title));
+        if (step.desc) li.appendChild(makeText('span', 'model-guide-step-desc', step.desc));
+        stepList.appendChild(li);
+      });
+      body.appendChild(guideSection('接入步骤', 'model-guide-steps-section', [stepList]));
+
+      var capList = el('div', 'model-guide-caps');
+      (guide.capabilities || []).forEach(function (cap) {
+        var row = el('div', 'model-guide-cap');
+        row.appendChild(makeText('span', 'model-guide-cap-name', cap.name || ''));
+        row.appendChild(makeText('span', 'model-guide-cap-desc', cap.desc || ''));
+        capList.appendChild(row);
+      });
+      body.appendChild(guideSection('支持能力', '', [capList]));
+
+      var limitList = el('ul', 'model-guide-limits');
+      (guide.limits || []).forEach(function (limit) {
+        if (limit) limitList.appendChild(makeText('li', '', limit));
+      });
+      body.appendChild(guideSection('限制与注意事项', '', [limitList]));
+
+      var errorList = el('div', 'model-guide-errors');
+      (guide.errors || []).forEach(function (error) {
+        var row = el('div', 'model-guide-error');
+        row.appendChild(makeText('span', 'model-guide-error-code', error.code || '!'));
+        var main = el('div', 'model-guide-error-main');
+        main.appendChild(makeText('b', 'model-guide-error-title', error.title || ''));
+        if (error.cause) main.appendChild(makeText('div', 'model-guide-error-cause', '原因：' + error.cause));
+        if (error.fix) main.appendChild(makeText('div', 'model-guide-error-fix', '解决：' + error.fix));
+        row.appendChild(main);
+        errorList.appendChild(row);
+      });
+      body.appendChild(guideSection('常见错误', '', [errorList]));
+
+      var table = el('div', 'model-guide-table');
+      var head = el('div', 'model-guide-row model-guide-row--head');
+      head.appendChild(makeText('span', '', '服务商'));
+      head.appendChild(makeText('span', '', 'Base URL'));
+      head.appendChild(makeText('span', '', '模型示例'));
+      table.appendChild(head);
+      (guide.providers || []).forEach(function (provider) {
+        var row = el('div', 'model-guide-row model-guide-provider-row');
+        row.setAttribute('data-provider-id', provider.id);
+        row.appendChild(makeText('span', 'model-guide-provider-name', provider.name));
+        row.appendChild(makeText('span', 'model-guide-provider-base', provider.baseUrl || '—'));
+        row.appendChild(makeText('span', 'model-guide-provider-model', provider.exampleModel || '—'));
+        table.appendChild(row);
+      });
+      var customRow = el('div', 'model-guide-row model-guide-provider-row model-guide-row--custom');
+      customRow.appendChild(makeText('span', 'model-guide-provider-name', '自定义 / 其他兼容接口'));
+      customRow.appendChild(makeText('span', 'model-guide-provider-base', '任意 OpenAI 兼容 Base URL'));
+      customRow.appendChild(makeText('span', 'model-guide-provider-model', '按服务商文档填写'));
+      table.appendChild(customRow);
+      body.appendChild(guideSection('服务商示例', '', [table]));
+
+      var tip = el('div', 'model-guide-tip');
+      tip.appendChild(makeText('b', '', '提示'));
+      tip.appendChild(makeText('span', '', '可同时保存多个密钥（不同服务商 / 不同 Base URL），并在每个会话、人设或机器人上分别绑定；本地 Ollama 或内网地址可使用 http:// 且 Key 留空。'));
+      body.appendChild(tip);
+    }
+    return guide;
+  }
+
+  function openModelGuide() {
+    renderModelGuide();
+    openModal(r('model-guide-modal'));
+  }
+
+  function closeModelGuide() {
+    closeModal(r('model-guide-modal'));
   }
 
   /* ------------------------------------------------------------------ *
@@ -10155,6 +10472,7 @@
     if (isModalOpen(r('key-picker'))) { closeKeyPicker(); return true; }
     if (isModalOpen(r('persona-picker'))) { closePersonaPicker(); return true; }
     if (isModalOpen(r('chat-persona-picker'))) { closeChatSettings(); return true; }
+    if (isModalOpen(r('model-guide-modal'))) { closeModelGuide(); return true; }
     var searchBar = r('chat-search-in');
     if (searchBar && !searchBar.hidden) { closeChatSearch(); return true; }
     if (state.pluginPanelOpen) { closePluginPanel(); return true; }
@@ -10533,6 +10851,16 @@
         openChatKeyPicker();
         break;
       /* -------- v3.4.0：本会话独立人设 -------- */
+      case 'open-model-guide':
+        openModelGuide();
+        break;
+      case 'close-model-guide':
+        closeModelGuide();
+        break;
+      case 'guide-open-keys':
+        closeModelGuide();
+        openKeysPage();
+        break;
       case 'open-chat-settings':
         openChatSettings();
         break;
@@ -11043,6 +11371,10 @@
       setMarketQuery(target.value);
       return;
     }
+    if (target.id === 'key-field-base-url') {
+      updateKeyProviderHint(findModelProvider(state.keys.form.provider));
+      return;
+    }
     if (target.id === 'appearance-glass-intensity' || target.id === 'appearance-glass-speed') {
       applyGlassOptions({
         intensity: r('appearance-glass-intensity') ? Number(r('appearance-glass-intensity').value) : state.appearance.glass.intensity,
@@ -11097,6 +11429,11 @@
     /* 批次3 v2.9.0：市场排序 */
     if (target.id === 'market-sort') {
       setMarketSort(target.value);
+      return;
+    }
+    /* v3.5.0：服务商预设切换自动填 Base URL / 名称 / 模型占位 */
+    if (target.id === 'key-field-provider') {
+      applyKeyProvider(target.value, { keepAutoName: false });
       return;
     }
     /* v3.4.0：本会话设置弹层内 Key 选择即时同步 */
@@ -11311,6 +11648,7 @@
     bindModalBackdrop(r('file-preview-modal'), function () { closeFilePreview(); });
     bindModalBackdrop(r('mcp-form-modal'), function () { closeMcpForm(); });
     bindModalBackdrop(r('memory-item-modal'), function () { closeMemoryItemForm(); });
+    bindModalBackdrop(r('model-guide-modal'), function () { closeModelGuide(); });
     bindModalBackdrop(r('chat-persona-picker'), function () { closeChatSettings(); });
     bindModalBackdrop(r('key-form-modal'), function () { closeKeyForm(); });
     bindModalBackdrop(r('persona-form-modal'), function () { closePersonaForm(); });
@@ -11487,7 +11825,11 @@
       'chat-persona-picker', 'chat-persona-name-input', 'chat-persona-emoji-input',
       'chat-persona-prompt', 'chat-persona-greeting', 'chat-persona-model',
       'chat-persona-temperature', 'chat-persona-key', 'chat-persona-templates',
-      'chat-persona-import-toggle', 'chat-persona-source', 'chat-persona-error'
+      'chat-persona-import-toggle', 'chat-persona-source', 'chat-persona-error',
+      /* v3.5.0：服务商预设 / 指南 */
+      'key-field-provider', 'key-provider-note', 'key-api-key-hint',
+      'model-guide-modal', 'model-guide-title', 'model-guide-body',
+      'login-other-models', 'keys-model-guide', 'set-model-guide-row'
     ];
     ids.forEach(function (id) {
       state.refs[id] = document.getElementById(id);
@@ -12197,6 +12539,14 @@
   UI.setChatPersonaName = setChatPersonaLabel;
   UI.renderChatPersonaTemplates = function (templates) { return renderChatPersonaTemplates(templates); };
   UI.getChatPersona = function () { return state.chatPersona.cfg ? JSON.parse(JSON.stringify(state.chatPersona.cfg)) : null; };
+
+  /* v3.5.0：服务商预设 / 其他模型指南 */
+  UI.openModelGuide = openModelGuide;
+  UI.closeModelGuide = closeModelGuide;
+  UI.getModelProviders = function () { return getModelProviders(); };
+  UI.getModelGuide = function () { return getModelGuide(); };
+  UI.renderKeyProviders = function (current, providers) { return renderKeyProviders(current, providers); };
+  UI.renderModelGuide = function () { return renderModelGuide(); };
   UI.renderPersonas = function (list) { return renderPersonas(list); };
   UI.openPersonasPage = openPersonasPage;
   UI.openPersonaForm = openPersonaForm;
@@ -12233,5 +12583,5 @@
   UI.getGlassMode = function () { return state.glassMode || 'frost'; };
   UI.detectGlassMode = detectGlassMode;
 
-  UI.version = '3.4.0';
+  UI.version = '3.5.0';
 })();
